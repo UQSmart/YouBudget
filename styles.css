@@ -119,3 +119,5 @@ html[dir=rtl] .locale-modal{text-align:right}
 body.yb-basic-only #recent,body.yb-basic-only #cats{display:none!important}
 body.yb-basic-only #recent~*,body.yb-basic-only #cats~*{display:none!important}
 body.yb-basic-only .yb415-transactions-only{display:none!important}
+.yb411-warning,.alert,.estimate-disclaimer{border-color:#e0a14e;border-left-color:#e0a14e;background:rgba(224,161,78,.09);color:#e0a14e}.projection-caveat,.forecast-caveat{color:#e0a14e!important}#txTopScroll{overflow-x:auto;overflow-y:hidden;width:100%;height:18px}#txTopScroll>div{height:1px}#settlementWarnings:empty{display:none}
+.yb-flow-status{font-size:11px;font-weight:600;margin-top:3px}.yb-flow-status.known{color:#24723a}.yb-flow-status.estimated{color:#a66b20}.yb-forecast-detail{padding:10px 12px;border:1px solid #e7e9ef;border-radius:8px;font-size:12px;min-height:42px;margin:8px 0 12px}.yb-forecast-detail b{font-weight:650}.forecast-chart svg{touch-action:pan-y}.forecast-ticks{display:none}

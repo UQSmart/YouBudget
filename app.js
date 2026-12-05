@@ -1351,3 +1351,89 @@ function yb4151BasicMonthlyOverview(){
 const yb4151RenderPrevious=render;
 render=function(){yb4151RenderPrevious();yb4151BasicMonthlyOverview();};
 yb4151BasicMonthlyOverview();
+
+// Cash settlement projection: separate consumption from bank cash movement.
+function ybSettlementModel(rows, overrides=new Set()) {
+ const cat=t=>String(t.category||'Other').trim().toLowerCase();
+ const regular=t=>t.behaviour!=='oneoff';
+ const groups=new Map(), warnings=[], schedules=[];
+ const add=(key,t)=>{if(!groups.has(key))groups.set(key,[]);groups.get(key).push(t);};
+ const cards=[...new Set(rows.filter(t=>t.accountType==='card').map(t=>t.account))];
+ const linked=new Set();
+ const median=a=>{a=[...a].sort((x,y)=>x-y);return a[Math.floor(a.length/2)];};
+ const schedule=(items,name,amount,type,category)=>{if(!items.length||amount<=0)return;const dates=items.map(t=>t.date).sort();schedules.push({name,amount,type,category,last:dates.at(-1),anchorDay:median(dates.map(d=>+d.slice(8)))});};
+ for(const account of cards){
+  const all=rows.filter(t=>t.accountType==='card'&&t.account===account), months=[...new Set(all.map(t=>t.date.slice(0,7)))].sort().slice(-12);
+  const payments=all.filter(t=>t.amount>0&&(t.type==='card_payment'||t.reconciled||/payment thank|payment received|autopay/i.test(t.desc||'')));
+  const bank=[];
+  for(const p of payments){const matches=rows.filter(t=>t.accountType==='bank'&&t.amount<0&&((p.reconcileId&&p.reconcileId===t.reconcileId)|| (Math.abs(t.amount+p.amount)<.02&&yb48Days(t.date,p.date)<=3&&yb48InternalHint(t))));if(matches.length===1){bank.push(matches[0]);linked.add(matches[0].id);}}
+  const dates=[...new Map(bank.map(t=>[t.id,t])).values()]; // repayment timing is independent of spending behaviour // settlement timing must be observed on a current account
+  const total=all.filter(t=>months.includes(t.date.slice(0,7))&&regular(t)&&!t.reconciled&&t.type!=='card_payment'&&!overrides.has('out:'+cat(t))).reduce((s,t)=>s-Number(t.amount),0)/Math.max(1,months.length);
+  if(total>0){if(new Set(dates.map(t=>t.date.slice(0,7))).size>=2&&!overrides.has('out:card repayment'))schedule(dates,account+' · estimated card repayment',total,'out','Card repayment');else if(!overrides.has('out:card repayment'))warnings.push('Insufficient recurring matched current-account payment history for '+account+'; add a planned repayment or import matching bank statements.');}
+ }
+ for(const t of rows){if(t.accountType!=='bank'||!regular(t)||linked.has(t.id)||t.reconciled||cat(t)==='transfers'||yb48InternalHint(t))continue;const type=t.amount>0?'in':'out';if(type==='in'&&!yb412IsIncome(t))continue;if(overrides.has(type+':'+cat(t)))continue;add(JSON.stringify([t.account,type,cat(t),String(t.merchant||t.desc||'').trim().toLowerCase()]),t);}
+ for(const items of groups.values()){
+  const by=new Map();for(const t of items){const m=t.date.slice(0,7);if(!by.has(m))by.set(m,[]);by.get(m).push(t);}
+  const months=[...by.keys()].sort();if(months.length<yb48.minOccurrences||[...by.values()].some(a=>a.length!==1))continue;
+  const recent=months.slice(-12).map(m=>by.get(m)[0]),last=recent.at(-1),days=recent.map(t=>+t.date.slice(8)),amounts=recent.map(t=>Math.abs(t.amount)),avg=amounts.reduce((a,b)=>a+b,0)/amounts.length;
+  if(avg<yb48.minRecurring||Math.max(...days)-Math.min(...days)>yb48.dayTolerance*2||Math.max(...amounts)-Math.min(...amounts)>Math.max(avg*.3,10))continue;
+  if(months.some((m,i)=>i&&((+m.slice(0,4)-+months[i-1].slice(0,4))*12+ +m.slice(5)- +months[i-1].slice(5))!==1))continue;
+  schedule(recent,last.merchant||last.desc,avg,last.amount>0?'in':'out',last.category);
+ }
+ return {schedules,warnings};
+}
+function ybSettlementEvents(start,end){
+ const plans=ybPlanBetween(start,end).map(f=>({...f,source:'manual'}));
+ if(S.mode!=='detailed')return {discrete:plans,baseline:[],warnings:[]};
+ const overrides=new Set((S.monthly||[]).filter(f=>f.category&&f.integration==='override'&&f.frequency!=='once').map(f=>f.type+':'+yb413Category(f)));
+ const model=ybSettlementModel(S.tx,overrides),events=[];
+ for(const c of model.schedules){for(let m=new Date(start.getFullYear(),start.getMonth(),1,12);m<=end;m=new Date(m.getFullYear(),m.getMonth()+1,1,12)){const d=new Date(m.getFullYear(),m.getMonth(),Math.min(c.anchorDay,new Date(m.getFullYear(),m.getMonth()+1,0).getDate()),12);if(d>=start&&d<=end&&isoLocal(d)>c.last)events.push({...c,when:d,inferred:true,source:'inferred'});}}
+ return {discrete:[...plans,...events].sort((a,b)=>a.when-b.when),baseline:[],warnings:model.warnings};
+}
+yb413ProjectedEvents=ybSettlementEvents;
+// Both chart series share the exact same category totals, including manual occurrences.
+yb412ChartData=function(months){
+ const totals=[new Map(),new Map()];const perMonth=months.map(m=>{
+ const inn=new Map(),out=new Map(),maps=[inn,out];const put=(map,k,v)=>map.set(k,(map.get(k)||0)+v);
+ if(S.mode==='detailed')for(const t of yb411ValidRows().filter(t=>t.date.startsWith(m))){if(yb412IsIncome(t))put(inn,t.category||'Income',+t.amount);const v=yb411Spend(t);if(v>0)put(out,t.category||'Other',v);}
+ const y=+m.slice(0,4),mo=+m.slice(5)-1,plans=planInstancesRange(new Date(y,mo,1),new Date(y,mo+1,0,23,59,59));
+ for(const f of plans.filter(f=>f.integration==='override'&&f.category)){const map=f.type==='in'?inn:out;for(const k of map.keys())if(k.toLowerCase()===yb413Category(f))map.delete(k);}
+ for(const f of plans)put(f.type==='in'?inn:out,f.category||f.name||'Planned flow',+f.amount||0);
+ maps.forEach((map,i)=>map.forEach((v,k)=>put(totals[i],k,v)));return {inn,out};});
+ const top=m=>[...m].sort((a,b)=>b[1]-a[1]).slice(0,5).map(x=>x[0]);return {perMonth,topIn:top(totals[0]),topOut:top(totals[1])};
+};
+monthMetrics=function(m){const v=yb412ChartData([m]).perMonth[0],sum=x=>[...x.values()].reduce((a,b)=>a+b,0),i=sum(v.inn),o=sum(v.out);return [i,o,i-o];};
+renderChart=function(){const months=chartMonths(),vals=months.map(monthMetrics);yb412StackedChart($('#chart'),months,vals);svgNetChart($('#netChart'),months,vals);tooltipSetup();};
+const ybSettlementNote='Historical transactions provide evidence for future estimates, but they do not guarantee that the same payments will recur.';
+const ybSettlementRender=render;
+render=function(){ybSettlementRender();const el=$('#recentBankOutflows');if(el){el.closest('.panel').hidden=S.mode!=='detailed';el.innerHTML=S.mode==='detailed'?'<table><thead><tr><th>Date</th><th>Account</th><th>Description</th><th>Amount</th></tr></thead><tbody>'+S.tx.filter(t=>t.accountType==='bank'&&t.amount<0).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12).map(t=>`<tr><td>${yb49Escape(t.date)}</td><td>${yb49Escape(t.account)}</td><td>${yb49Escape(t.desc)}</td><td>${money(t.amount)}</td></tr>`).join('')+'</tbody></table>':'';}
+ const w=$('#settlementWarnings');if(w)w.textContent=S.mode==='detailed'?ybSettlementEvents(ybToday(),ybToday()).warnings.join(' '):'';ybTopScroll();};
+function ybTopScroll(){const wrap=$('#transactions .tablewrap'),top=$('#txTopScroll');if(!wrap||!top)return;top.firstElementChild.style.width=wrap.scrollWidth+'px';top.scrollLeft=wrap.scrollLeft;}
+const txWrap=$('#transactions .tablewrap'),txTop=document.createElement('div');txTop.id='txTopScroll';txTop.setAttribute('aria-label','Scroll transactions horizontally');txTop.tabIndex=0;txTop.innerHTML='<div></div>';txWrap.before(txTop);txTop.onscroll=()=>{txWrap.scrollLeft=txTop.scrollLeft;};txWrap.onscroll=()=>{txTop.scrollLeft=txWrap.scrollLeft;};if(typeof ResizeObserver!=='undefined')new ResizeObserver(ybTopScroll).observe(txWrap);window.addEventListener('resize',ybTopScroll);
+const ybTxRender=renderTransactions;renderTransactions=function(){ybTxRender();ybTopScroll();};
+render();
+
+// Shared dated event ledger for upcoming flows and both forecast lines.
+function ybFlowStatus(f){return f.source==='manual'?'Planned amount':f.category==='Card repayment'?'Expected card payment':f.scenario?'Scenario estimate':'Expected recurring flow';}
+function ybFlowDelta(f){return f.delta??(f.type==='in'?+f.amount:-f.amount);}
+forecastSeries=function(days=S.forecastHorizon,withScenarios=true){
+ const start=ybToday(),end=new Date(start);end.setDate(end.getDate()+Number(days));
+ const events=ybSettlementEvents(start,end).discrete;
+ if(withScenarios){events.push(...scenarioBetween(start,end).map(f=>({...f,scenario:true})));if(S.mode==='detailed')events.push(...yb49SavingsEvents(start,end).map(f=>({...f,name:'Suggested savings',scenario:true})));}
+ const by=new Map();for(const f of events){const k=isoLocal(f.when);if(!by.has(k))by.set(k,[]);by.get(k).push(f);}
+ let balance=effectiveCashBalance(),low={balance,date:start},points=[];
+ for(let i=0;i<=days;i++){const date=new Date(start);date.setDate(date.getDate()+i);const flows=by.get(isoLocal(date))||[],delta=flows.reduce((s,f)=>s+ybFlowDelta(f),0);balance+=delta;points.push({date,balance,flows,delta});if(balance<low.balance)low={balance,date};}
+ return {points,low,endBalance:balance};
+};
+renderUpcoming7=function(){const el=$('#upcoming7');if(!el)return;const rows=yb413Upcoming(7);el.innerHTML=rows.length?`<table class="flow7-table"><thead><tr><th>Date</th><th>Flow / amount basis</th><th>Amount</th></tr></thead><tbody>${rows.map(f=>`<tr><td>${yb49Escape(f.when.toLocaleDateString('en-SG',{day:'numeric',month:'short'}))}</td><td>${yb49Escape(f.name)}<div class="yb-flow-status ${f.source==='manual'?'known':'estimated'}">${ybFlowStatus(f)}</div></td><td class="amount ${f.type}">${money(ybFlowDelta(f))}</td></tr>`).join('')}</tbody></table><p class="muted">Planned amounts are user-entered; expected amounts are inferred from statements. Neither is a completed payment.</p>`:'<p class="muted">No planned or expected flows in the next 7 days.</p>';};
+renderForecastChart=function(){
+ const el=$('#forecastChart');if(!el)return;const base=forecastSeries(S.forecastHorizon,false),sc=forecastSeries(S.forecastHorizon,true),W=820,H=300,L=62,R=18,T=18,B=30,buf=+S.minBuffer||0,all=[...base.points,...sc.points].map(p=>p.balance).concat(buf,0,1),mn=Math.min(...all),mx=Math.max(...all),X=i=>L+i/Math.max(1,base.points.length-1)*(W-L-R),Y=v=>T+(mx-v)/(mx-mn)*(H-T-B),path=a=>a.map((p,i)=>(i?'L':'M')+X(i)+' '+Y(p.balance)).join(' '),overlay=sc.points.some((p,i)=>p.balance!==base.points[i].balance);
+ let grid='';for(let i=0;i<=4;i++){const v=mn+(mx-mn)*i/4,y=Y(v);grid+=`<line class="gridline" x1="${L}" x2="${W-R}" y1="${y}" y2="${y}"/><text class="axis-label" x="${L-8}" y="${y+3}" text-anchor="end">${fmtAxis(v)}</text>`;}
+ for(let j=0;j<=4;j++){const i=Math.round((base.points.length-1)*j/4);grid+=`<text class="axis-label" x="${X(i)}" y="${H-B+16}" text-anchor="middle">${base.points[i].date.toLocaleDateString('en-SG',{day:'numeric',month:'short'})}</text>`;}
+ el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" tabindex="0" aria-label="Projected balance. Use left and right arrow keys to inspect daily flows.">${grid}<path class="forecast-line" d="${path(base.points)}"/>${overlay?`<path class="scenario-line" d="${path(sc.points)}"/>`:''}<line class="buffer-line" x1="${L}" x2="${W-R}" y1="${Y(buf)}" y2="${Y(buf)}"/><g id="ybForecastCursor" visibility="hidden"><line stroke="#8491a4" stroke-dasharray="4 4" y1="${T}" y2="${H-B}"/><circle r="5" fill="#5365d8"/><circle r="5" fill="#8b5cf6"/></g></svg><div class="yb-forecast-detail" aria-live="polite">Hover over the chart or use arrow keys to inspect daily cash flows.</div>`;
+ const svg=el.querySelector('svg'),cursor=el.querySelector('#ybForecastCursor'),detail=el.querySelector('.yb-forecast-detail');let index=0;
+ function show(i){index=Math.max(0,Math.min(base.points.length-1,i));const p=base.points[index],q=sc.points[index],x=X(index),[line,a,b]=cursor.children;cursor.setAttribute('visibility','visible');line.setAttribute('x1',x);line.setAttribute('x2',x);for(const [dot,pt] of [[a,p],[b,q]]){dot.setAttribute('cx',x);dot.setAttribute('cy',Y(pt.balance));}b.setAttribute('visibility',overlay?'visible':'hidden');const list=pt=>pt.flows.length?pt.flows.map(f=>`<div>${yb49Escape(f.name||'Scenario')} · ${ybFlowStatus(f)} <b>${money(ybFlowDelta(f))}</b></div>`).join(''):'<div>No scheduled flows</div>';detail.innerHTML=`<b>${p.date.toLocaleDateString('en-SG',{day:'numeric',month:'short',year:'numeric'})}</b><div>Base balance: <b>${money(p.balance)}</b> · Daily net: ${money(p.delta)}</div>${list(p)}${overlay?`<hr><div>Scenario balance: <b>${money(q.balance)}</b> · Daily net: ${money(q.delta)}</div>${list(q)}`:''}`;}
+ svg.addEventListener('pointermove',e=>{const pt=svg.createSVGPoint();pt.x=e.clientX;pt.y=e.clientY;const local=pt.matrixTransform(svg.getScreenCTM().inverse());show(Math.round((local.x-L)/(W-L-R)*(base.points.length-1)));});svg.addEventListener('keydown',e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();show(index+(e.key==='ArrowRight'?1:-1));}});svg.addEventListener('focus',()=>show(index));
+ $('#forecastStatus').textContent=`${S.forecastHorizon} days · buffer ${money(buf)}${overlay?' · scenario overlay shown':''}`;
+};
+render();
