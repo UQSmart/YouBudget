@@ -128,3 +128,23 @@ Basic Edition's Monthly Overview is calculated only from scheduled Cash-flow pla
   backup before deploying if you wish to preserve existing records.
 - Sample/demo data is **not** loaded automatically. Selecting 'Explore a demo'
   will still explicitly load sample data, as intended.
+
+## v5.0 — Financial health first Dashboard
+- Monthly and yearly summaries lead the page with surplus/deficit, savings rate and income allocation bars. Savings rates are calculated from the displayed rounded summary amounts; allocation is omitted when the figures do not reconcile or income is non-positive.
+- 2×2 liquidity outlook, selectable 7/30-day upcoming flows, planned/expected labels and net 30-day flow from the existing forecast ledger.
+- Clearly labelled cash-flow inputs; imported closing balance remains read-only when applicable.
+- Full-width stacked cash-flow chart, separate net-flow and spending panels, tabbed recent activity, responsive layout.
+- No storage migration or data reset; existing financial engines, chart types, and forecast interactions retained.
+- Browser smoke test was blocked by the execution environment; interactive regression testing is still required.
+
+## v5.1 — Dashboard visual refinements
+- Added liquidity icons, larger figures and inline dates; removed redundant buffer caption.
+- Added pencil indicators to editable cash assumptions.
+- Widened cash-flow and net-flow bars, separated inflow and outflow palettes and added category keys.
+- Replaced spending bars with a doughnut and complete category totals (top five plus remainder).
+- Existing financial calculations and storage retained.
+
+## v5.2 — Dashboard chart polish
+- Size both Dashboard SVG charts to their actual containers and redraw on resize, keeping axis typography consistent and undistorted.
+- Use the existing Dashboard surplus green (#087a55) and deficit red (#b42318) for net-flow bars.
+- No changes to financial calculations or storage.

@@ -169,10 +169,16 @@ function renderCats(month){
       }else label='No imported spending';
     }else label='Current month';
   }else label='Advanced edition';
-  let m={};period.forEach(t=>{let v=spendingAmount(t);if(v)m[t.category||'Other']=(m[t.category||'Other']||0)+v});
-  let a=Object.entries(m).sort((a,b)=>b[1]-a[1]),mx=a[0]?.[1]||1;
-  if($('#catsPeriod')) $('#catsPeriod').textContent=label;
-  $('#cats').innerHTML=a.slice(0,7).map(([c,v])=>`<div class=barrow><span>${c}</span><div class=bar><i style="width:${v/mx*100}%"></i></div><b class=num>${money(v)}</b></div>`).join('')||(S.mode==='basic'?'<p class=muted>Category analysis is available in Advanced after statement import.</p>':'<p class=muted>No imported spending transactions are available for category analysis.</p>');
+  const el=$('#cats');if($('#catsPeriod'))$('#catsPeriod').textContent=label;
+  if(S.mode==='basic'){el.innerHTML='';return;}
+  const totals=new Map();for(const t of period){const v=spendingAmount(t);if(v>0){const k=t.category||'Other';totals.set(k,(totals.get(k)||0)+v);}}
+  const sorted=[...totals].sort((a,b)=>b[1]-a[1]),total=sorted.reduce((a,b)=>a+b[1],0);
+  if(!total){el.innerHTML='<p class="muted">No imported spending transactions are available for category analysis.</p>';return;}
+  const parts=sorted.slice(0,5);if(sorted.length>5)parts.push(['Other expenses',sorted.slice(5).reduce((a,b)=>a+b[1],0)]);
+  const colors=['#9063d4','#e0a14e','#38a88c','#e7c451','#d77992','#9ca3af'],radius=46,circ=2*Math.PI*radius;let offset=0;
+  const arcs=parts.map(([name,v],i)=>{const len=v/total*circ,arc=`<circle cx="60" cy="60" r="${radius}" fill="none" stroke="${colors[i]}" stroke-width="20" stroke-dasharray="${len} ${circ-len}" stroke-dashoffset="${-offset}" transform="rotate(-90 60 60)"><title>${yb49Escape(name)}: ${yb49Escape(money(v))} (${(v/total*100).toFixed(1)}%)</title></circle>`;offset+=len;return arc;}).join('');
+  el.innerHTML=`<div class="yb51-donut-layout"><div class="yb51-donut"><svg viewBox="0 0 120 120" role="img" aria-label="Spending by category">${arcs}</svg><div class="yb51-donut-center"><b>${yb49Escape(money(total))}</b><small>Total</small></div></div><div class="yb51-donut-legend">${parts.map(([name,v],i)=>`<div><span><i style="background:${colors[i]}"></i>${yb49Escape(name)}</span><small>${(v/total*100).toFixed(1)}%</small><b>${yb49Escape(money(v))}</b></div>`).join('')}</div></div>`;
+
 }
 function txRow(t){return `<tr><td>${t.date}</td><td>${t.desc}</td><td>${t.account}</td><td>${t.type.replaceAll('_',' ')}</td><td><select class=catpick data-id="${encodeURIComponent(t.id)}">${S.cats.map(c=>`<option ${c===t.category?'selected':''}>${c}</option>`).join('')}</select></td><td class="num amount ${t.amount>=0?'in':'out'}">${t.amount>=0?'+':''}${money(t.amount)}</td></tr>`}
 function renderRecent(){$('#recent').innerHTML=`<table><tbody>${[...S.tx].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,8).map(txRow).join('')}</tbody></table>`}
@@ -444,8 +450,9 @@ function monthMetrics(m){let a=S.tx.filter(t=>t.date.startsWith(m));if(S.mode===
 function niceMax(v){if(v<=0)return 1000;let p=10**Math.floor(Math.log10(v)),n=Math.ceil(v/p*2)/2;return n*p}
 function fmtAxis(n){return Math.abs(n)>=1000?'$'+(n/1000).toFixed(n%1000?1:0)+'k':'$'+Math.round(n)}
 function tooltipSetup(){let t=document.querySelector('.chart-tip');if(!t){t=document.createElement('div');t.className='chart-tip';document.body.appendChild(t)}document.querySelectorAll('[data-tip]').forEach(e=>{e.onmousemove=ev=>{t.textContent=e.dataset.tip;t.style.display='block';t.style.left=(ev.clientX+12)+'px';t.style.top=(ev.clientY+12)+'px'};e.onmouseleave=()=>t.style.display='none'})}
-function svgCashChart(el,months,vals){let W=760,H=220,L=58,R=12,T=12,B=30,max=niceMax(Math.max(1,...vals.flatMap(v=>v.slice(0,2)))),ph=H-T-B,pw=W-L-R,step=pw/months.length,bw=Math.min(22,step*.25),s=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;for(let i=0;i<=4;i++){let v=max*i/4,y=T+ph-(v/max*ph);s+=`<line class="gridline" x1="${L}" x2="${W-R}" y1="${y}" y2="${y}"/><text class="axis-label" x="${L-7}" y="${y+3}" text-anchor="end">${fmtAxis(v)}</text>`}months.forEach((m,i)=>{let x=L+step*(i+.5),[inn,out]=vals[i],hi=inn/max*ph,ho=out/max*ph;s+=`<rect class="bar-in" data-tip="Inflows · ${money(inn)}" x="${x-bw-2}" y="${T+ph-hi}" width="${bw}" height="${Math.max(1,hi)}" rx="2"/><rect class="bar-out" data-tip="Outflows · ${money(out)}" x="${x+2}" y="${T+ph-ho}" width="${bw}" height="${Math.max(1,ho)}" rx="2"/><text class="month-label" x="${x}" y="${H-8}" text-anchor="middle">${new Date(m+'-02').toLocaleString('en',{month:'short'})}</text>`});el.innerHTML=s+'</svg>'}
-function svgNetChart(el,months,vals){let W=760,H=220,L=58,R=12,T=12,B=30,nets=vals.map(v=>v[2]),mx=niceMax(Math.max(1,...nets.map(Math.abs))),ph=H-T-B,pw=W-L-R,step=pw/months.length,bw=Math.min(34,step*.45),zero=T+ph/2,s=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;[-mx,-mx/2,0,mx/2,mx].forEach(v=>{let y=zero-v/mx*(ph/2);s+=`<line class="gridline" x1="${L}" x2="${W-R}" y1="${y}" y2="${y}"/><text class="axis-label" x="${L-7}" y="${y+3}" text-anchor="end">${fmtAxis(v)}</text>`});months.forEach((m,i)=>{let x=L+step*(i+.5),v=nets[i],h=Math.abs(v)/mx*(ph/2),y=v>=0?zero-h:zero;s+=`<rect class="${v>=0?'bar-pos':'bar-neg'}" data-tip="Net flow · ${money(v)}" x="${x-bw/2}" y="${y}" width="${bw}" height="${Math.max(1,h)}" rx="2"/><text class="month-label" x="${x}" y="${H-8}" text-anchor="middle">${new Date(m+'-02').toLocaleString('en',{month:'short'})}</text>`});el.innerHTML=s+'</svg>'}
+function yb52ChartSize(el){return {W:el.clientWidth||760,H:el.clientHeight||220};}
+function svgCashChart(el,months,vals){let {W,H}=yb52ChartSize(el),L=58,R=12,T=12,B=30,max=niceMax(Math.max(1,...vals.flatMap(v=>v.slice(0,2)))),ph=H-T-B,pw=W-L-R,step=pw/months.length,bw=Math.min(22,step*.25),s=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">`;for(let i=0;i<=4;i++){let v=max*i/4,y=T+ph-(v/max*ph);s+=`<line class="gridline" x1="${L}" x2="${W-R}" y1="${y}" y2="${y}"/><text class="axis-label" x="${L-7}" y="${y+3}" text-anchor="end">${fmtAxis(v)}</text>`}months.forEach((m,i)=>{let x=L+step*(i+.5),[inn,out]=vals[i],hi=inn/max*ph,ho=out/max*ph;s+=`<rect class="bar-in" data-tip="Inflows · ${money(inn)}" x="${x-bw-2}" y="${T+ph-hi}" width="${bw}" height="${Math.max(1,hi)}" rx="2"/><rect class="bar-out" data-tip="Outflows · ${money(out)}" x="${x+2}" y="${T+ph-ho}" width="${bw}" height="${Math.max(1,ho)}" rx="2"/><text class="month-label" x="${x}" y="${H-8}" text-anchor="middle">${new Date(m+'-02').toLocaleString('en',{month:'short'})}</text>`});el.innerHTML=s+'</svg>'}
+function svgNetChart(el,months,vals){let {W,H}=yb52ChartSize(el),L=58,R=12,T=12,B=30,nets=vals.map(v=>v[2]),mx=niceMax(Math.max(1,...nets.map(Math.abs))),ph=H-T-B,pw=W-L-R,step=pw/months.length,bw=Math.min(42,step*.55),zero=T+ph/2,s=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">`;[-mx,-mx/2,0,mx/2,mx].forEach(v=>{let y=zero-v/mx*(ph/2);s+=`<line class="gridline" x1="${L}" x2="${W-R}" y1="${y}" y2="${y}"/><text class="axis-label" x="${L-7}" y="${y+3}" text-anchor="end">${fmtAxis(v)}</text>`});months.forEach((m,i)=>{let x=L+step*(i+.5),v=nets[i],h=Math.abs(v)/mx*(ph/2),y=v>=0?zero-h:zero;s+=`<rect class="${v>=0?'bar-pos':'bar-neg'}" data-tip="Net flow · ${money(v)}" x="${x-bw/2}" y="${y}" width="${bw}" height="${Math.max(1,h)}" rx="2"/><text class="month-label" x="${x}" y="${H-8}" text-anchor="middle">${new Date(m+'-02').toLocaleString('en',{month:'short'})}</text>`});el.innerHTML=s+'</svg>'}
 renderChart=function(){let months=chartMonths(),vals=months.map(monthMetrics);svgCashChart($('#chart'),months,vals);svgNetChart($('#netChart'),months,vals);tooltipSetup()};
 renderCashRisk=function(){let start=effectiveCashBalance(),buf=+S.minBuffer||0,flows=monthlyInstances(90),bal=start,low={bal,date:new Date()};for(let f of flows){bal+=f.type==='in'?f.amount:-f.amount;if(bal<low.bal)low={bal,date:f.when}}let box=$('#cashWarning');if(box)box.innerHTML=low.bal<buf?`<div class="alert"><b>Cash buffer warning:</b> projected balance falls to ${money(low.bal)} on ${low.date.toLocaleDateString()}, below your ${money(buf)} limit.</div>`:`<div class="muted">Lowest projected balance over 90 days: <b>${money(low.bal)}</b> (${low.date.toLocaleDateString()}).</div>`};
 // Capture a closing balance for every newly confirmed bank statement.
@@ -1086,18 +1093,19 @@ function yb412ChartData(months){
  const perMonth=months.map(m=>{const inn=new Map(),out=new Map();for(const t of rows){if(!t.date.startsWith(m))continue;const cat=t.category||'Other';if(yb412IsIncome(t)){inn.set(cat,(inn.get(cat)||0)+t.amount);incoming.set(cat,(incoming.get(cat)||0)+t.amount);}const spend=yb411Spend(t);if(spend>0){out.set(cat,(out.get(cat)||0)+spend);outgoing.set(cat,(outgoing.get(cat)||0)+spend);}}return {inn,out};});
  const top=m=>[...m.entries()].sort((a,b)=>b[1]-a[1]).slice(0,5).map(x=>x[0]);return {perMonth,topIn:top(incoming),topOut:top(outgoing)};
 }
-const yb412Palette=['#3159c9','#41a1c7','#35bba5','#9a83d6','#e0a14e','#9ba8bb'];
+const yb412Palette=['#3159c9','#4875d8','#6595e5','#83b4ef','#25418c','#b3c9f3'];
+const yb51OutPalette=['#9063d4','#e0a14e','#38a88c','#e7c451','#d77992','#9ca3af'];
 function yb412StackedChart(el,months,metrics){
- const {perMonth,topIn,topOut}=yb412ChartData(months),W=760,H=245,L=58,R=12,T=12,B=36,ph=H-T-B,pw=W-L-R,step=pw/months.length,bw=Math.min(23,step*.26);
+ const {perMonth,topIn,topOut}=yb412ChartData(months),{W,H}=yb52ChartSize(el),L=58,R=12,T=12,B=36,ph=H-T-B,pw=W-L-R,step=pw/months.length,bw=Math.min(30,step*.32);
  const grouped=(map,top,other)=>{const pairs=top.map(k=>[k,map.get(k)||0]).filter(x=>x[1]>0);const extra=[...map].filter(([k])=>!top.includes(k)).reduce((s,[,v])=>s+v,0);if(extra>0)pairs.push([other,extra]);return pairs;};
  const max=niceMax(Math.max(1,...perMonth.map(v=>Math.max([...v.inn.values()].reduce((a,b)=>a+b,0),[...v.out.values()].reduce((a,b)=>a+b,0)))));
- let svg=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+ let svg=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">`;
  for(let i=0;i<=4;i++){const y=T+ph-(max*i/4)/max*ph;svg+=`<line class="gridline" x1="${L}" x2="${W-R}" y1="${y}" y2="${y}"/><text class="axis-label" x="${L-7}" y="${y+3}" text-anchor="end">${fmtAxis(max*i/4)}</text>`;}
  const esc=yb49Escape;
  perMonth.forEach((v,i)=>{const x=L+step*(i+.5);for(const [direction,map,top,other,xx] of [['Inflows',v.inn,topIn,'Other inflows',x-bw-2],['Outflows',v.out,topOut,'Other outflows',x+2]]){
- const parts=grouped(map,top,other),total=parts.reduce((a,b)=>a+b[1],0);let running=0;parts.forEach(([cat,amount])=>{const index=top.indexOf(cat),color=yb412Palette[index<0?5:index],height=amount/max*ph,y=T+ph-(running+amount)/max*ph;svg+=`<rect x="${xx}" y="${y}" width="${bw}" height="${Math.max(.5,height)}" fill="${color}" data-tip="${esc(months[i])} · ${direction} total: ${esc(money(total))} · ${esc(cat)}: ${esc(money(amount))}"/>`;running+=amount;});}
+ const parts=grouped(map,top,other),total=parts.reduce((a,b)=>a+b[1],0);let running=0;parts.forEach(([cat,amount])=>{const index=top.indexOf(cat),color=(direction==='Inflows'?yb412Palette:yb51OutPalette)[index<0?5:index],height=amount/max*ph,y=T+ph-(running+amount)/max*ph;svg+=`<rect x="${xx}" y="${y}" width="${bw}" height="${Math.max(.5,height)}" fill="${color}" data-tip="${esc(months[i])} · ${direction} total: ${esc(money(total))} · ${esc(cat)}: ${esc(money(amount))}"/>`;running+=amount;});}
  svg+=`<text class="month-label" x="${x}" y="${H-10}" text-anchor="middle">${new Date(months[i]+'-02').toLocaleString('en',{month:'short'})}</text>`;});el.innerHTML=svg+'</svg>';
- const legend=$('#yb412Legend');if(legend)legend.innerHTML='<span>Top five inflow/outflow categories across displayed months · Other combines the remainder</span>';
+ const legend=$('#yb412Legend');if(legend)legend.innerHTML=[['Inflows',topIn,yb412Palette,'Other inflows','inn'],['Outflows',topOut,yb51OutPalette,'Other outflows','out']].map(([label,top,palette,other,key])=>`<div class=yb51-chart-key><strong>${label}</strong>${[...top,...(perMonth.some(v=>[...v[key]].some(([k,n])=>!top.includes(k)&&n>0))?[other]:[])].map((k,i)=>`<span><i style="background:${palette[k===other&&!top.includes(k)?5:i]}"></i>${esc(k)}</span>`).join('')}</div>`).join('');
 }
 const yb412OldChart=renderChart;
 renderChart=function(){yb412OldChart();if(S.mode==='detailed'){const months=chartMonths();yb412StackedChart($('#chart'),months,months.map(monthMetrics));tooltipSetup();}};
@@ -1437,3 +1445,41 @@ renderForecastChart=function(){
  $('#forecastStatus').textContent=`${S.forecastHorizon} days · buffer ${money(buf)}${overlay?' · scenario overlay shown':''}`;
 };
 render();
+
+// v5.0 Dashboard presentation only; existing financial engines remain authoritative.
+function yb5Summary(){
+ const value=id=>{const t=$('#'+id).textContent;return Number(t.replace(/[^0-9.\-]/g,''))||0;};
+ for(const [i,ids] of [['kIn','kOut','monthOne','monthTotal'],['annualIn','annualOut','annualOne','annualTotal']].entries()){
+  const [income,out,one,total]=ids.map(value),rate=income>0?total/income*100:null,el=$('#'+ids[3]),r=$('#yb5Rate'+i),a=$('#yb5Allocation'+i);
+  for(const node of [el,r]){node.classList.toggle('yb5-positive',total>0);node.classList.toggle('yb5-negative',total<0);}
+  r.textContent=rate===null?'—':rate.toFixed(1)+'%'; if(total>0&&!el.textContent.startsWith('+'))el.textContent='+'+el.textContent;
+  const parts=[['Regular expenses',Math.max(0,out),'#5261d6'],['One-offs',Math.max(0,one),'#e0a14e'],['Surplus',Math.max(0,total),'#15966a']];
+  const sum=parts.reduce((s,p)=>s+p[1],0);const consistent=income>0&&out>=0&&one>=0&&total>=0&&Math.abs(sum-income)<=2;
+  a.innerHTML=consistent?'<div class="yb5-allocation-track" role="img" aria-label="Income allocation">'+parts.map(([name,v,c])=>`<span style="width:${v/sum*100}%;background:${c}" title="${name}: ${money(v)}">${v/sum>=.12?(v/sum*100).toFixed(0)+'%':''}</span>`).join('')+'</div><div class="yb5-allocation-legend">'+parts.map(([name,v,c])=>`<span><i style="background:${c}"></i>${name} (${money(v)})</span>`).join('')+'</div>':total<0?'<p class="muted">Expenses exceed income. Review the budget and forecast.</p>':'';
+ }
+}
+let yb5Activity='bank';
+function yb5ActivityUI(){const outer=$('.yb5-activity');outer.hidden=S.mode!=='detailed';outer.querySelectorAll('[data-yb5-view]').forEach(x=>x.hidden=x.dataset.yb5View!==yb5Activity);outer.querySelectorAll('[data-yb5-activity]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.yb5Activity===yb5Activity)));}
+const yb5OldRibbon=renderForecastRibbon;
+renderForecastRibbon=function(){yb5OldRibbon();const f=forecastSeries(30,false),buf=+S.minBuffer||0,breach=f.points.find(p=>p.balance<buf),next=ybPlanBetween(ybToday(),new Date(Date.now()+31*86400000)).find(x=>x.type==='in'),date=d=>d.toLocaleDateString('en-SG',{day:'numeric',month:'short'}),tiles=$('#forecastRibbon').children;
+ const icons=['<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 9h18M15 13h6v4h-6z"/>','<path d="m3 5 7 7 4-4 7 7m-6 0h6v-6"/>','<path d="M12 3 21 7v5c0 5-5 8-9 10-4-2-9-5-9-10V7z"/>','<path d="M3 12h13m-5-5 5 5-5 5M17 3h4v18h-4"/>'];
+ tiles[0].querySelector('b').classList.add('yb5-positive');tiles[2].querySelector('b').textContent=money(buf);tiles[3].querySelector('b').textContent=next?money(next.amount):'—';
+ for(let i=0;i<tiles.length;i++){const tile=tiles[i],label=tile.querySelector('small'),value=tile.querySelector('b'),body=document.createElement('div'),line=document.createElement('div');body.className='yb51-tile-body';line.className='yb51-tile-value';tile.insertAdjacentHTML('afterbegin',`<span class="yb51-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[i]}</svg></span>`);body.append(label,line);line.append(value);if(i===1||i===3&&next)line.insertAdjacentHTML('beforeend',`<em>(${date(i===1?f.low.date:next.when)})</em>`);tile.append(body);}
+ tiles[1].querySelector('b').classList.toggle('yb5-negative',f.low.balance<0);tiles[3].querySelector('b').classList.toggle('yb5-positive',!!next);
+
+ $('#yb5Risk').innerHTML=breach?`<p class="yb5-risk warning">Projected buffer breach on ${date(breach.date)} · ${money(Math.max(0,buf-f.low.balance))} below target at lowest point.</p>`:'<p class="yb5-risk">No projected cash-buffer breach in the next 30 days.</p>';
+};
+renderUpcoming7=function(){const days=+$('#yb5UpcomingRange').value,rows=yb413Upcoming(days),el=$('#upcoming7');el.innerHTML=rows.length?`<table class="flow7-table"><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th>Type</th></tr></thead><tbody>${rows.map(f=>`<tr><td>${yb49Escape(f.when.toLocaleDateString('en-SG',{day:'numeric',month:'short'}))}</td><td>${yb49Escape(f.name)}</td><td class="amount ${f.type}">${money(ybFlowDelta(f))}</td><td><span class="yb-flow-status ${f.source==='manual'?'known':'estimated'}" title="${ybFlowStatus(f)}">${f.source==='manual'?'Planned':'Expected'}</span></td></tr>`).join('')}</tbody></table>`:`<p class="muted">No planned or expected flows in the next ${days} days.</p>`;};
+$('#yb5UpcomingRange').onchange=renderUpcoming7;
+document.querySelectorAll('[data-yb5-activity]').forEach(b=>b.onclick=()=>{yb5Activity=b.dataset.yb5Activity;yb5ActivityUI();});
+document.querySelectorAll('[data-yb5-page]').forEach(b=>b.onclick=()=>document.querySelector(`nav [data-page="${b.dataset.yb5Page}"]`)?.click());
+const yb5PreviousRender=render;render=function(){yb5PreviousRender();yb5Summary();yb5ActivityUI();const net=$('#kUpcoming');net.textContent=money(forecastSeries(30,false).points.reduce((sum,p)=>sum+p.delta,0));net.classList.toggle('yb5-positive',!net.textContent.includes('-')&&net.textContent.replace(/[^0-9]/g,'')!=='0');net.classList.toggle('yb5-negative',net.textContent.includes('-'));};
+for(const id of ['startCash','minBuffer']){const el=$('#'+id),old=el.onchange;el.onchange=function(e){old?.call(this,e);render();};}
+render();
+
+// v5.2: redraw both dashboard charts at their actual viewport size, including after tab changes.
+if(typeof ResizeObserver!=='undefined'){
+ const chartSizes=new WeakMap();
+ const observer=new ResizeObserver(entries=>{let changed=false;for(const entry of entries){const el=entry.target,w=el.clientWidth,h=el.clientHeight;if(!w||!h)continue;const key=w+'x'+h;if(chartSizes.get(el)!==key){chartSizes.set(el,key);changed=true;}}if(changed)renderChart();});
+ for(const id of ['chart','netChart'])observer.observe(document.getElementById(id));
+}else{window.addEventListener('resize',()=>renderChart());}
