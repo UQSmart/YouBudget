@@ -2,7 +2,7 @@ const KEY='flowbudget.v2';
 // Clean-start release: discard persisted financial data once when this version
 // is first opened in this browser. Subsequent entries remain saved normally.
 const YB_CLEAN_START='youbudget.cleanStart.v4.15.2';
-if(localStorage.getItem(YB_CLEAN_START)!=='1'){
+if(localStorage.getItem(YB_CLEAN_START)!=='1' && !localStorage.getItem(KEY)){
   localStorage.removeItem(KEY);
   localStorage.removeItem('youbudget.landingSeen');
   sessionStorage.removeItem('youbudget.demoEnter');
@@ -10,7 +10,7 @@ if(localStorage.getItem(YB_CLEAN_START)!=='1'){
 }
 
 const CLEAN_RELEASE='youbudget.clean.v4.1';
-if(localStorage.getItem(CLEAN_RELEASE)!=='1'){
+if(localStorage.getItem(CLEAN_RELEASE)!=='1' && !localStorage.getItem(KEY)){
   localStorage.removeItem(KEY);
   localStorage.removeItem('youbudget.landingSeen');
   localStorage.setItem(CLEAN_RELEASE,'1');
@@ -1361,7 +1361,7 @@ render=function(){yb4151RenderPrevious();yb4151BasicMonthlyOverview();};
 yb4151BasicMonthlyOverview();
 
 // Cash settlement projection: separate consumption from bank cash movement.
-function ybSettlementModel(rows, overrides=new Set()) {
+function ybSettlementModel(rows, overrides=new Set(), factor=()=>1) {
  const cat=t=>String(t.category||'Other').trim().toLowerCase();
  const regular=t=>t.behaviour!=='oneoff';
  const groups=new Map(), warnings=[], schedules=[];
@@ -1369,15 +1369,16 @@ function ybSettlementModel(rows, overrides=new Set()) {
  const cards=[...new Set(rows.filter(t=>t.accountType==='card').map(t=>t.account))];
  const linked=new Set();
  const median=a=>{a=[...a].sort((x,y)=>x-y);return a[Math.floor(a.length/2)];};
- const schedule=(items,name,amount,type,category)=>{if(!items.length||amount<=0)return;const dates=items.map(t=>t.date).sort();schedules.push({name,amount,type,category,last:dates.at(-1),anchorDay:median(dates.map(d=>+d.slice(8)))});};
+ const schedule=(items,name,amount,type,category,adjusted=amount)=>{if(!items.length||amount<=0)return;const dates=items.map(t=>t.date).sort();schedules.push({name,amount,adjusted,type,category,last:dates.at(-1),anchorDay:median(dates.map(d=>+d.slice(8)))});};
  for(const account of cards){
   const all=rows.filter(t=>t.accountType==='card'&&t.account===account), months=[...new Set(all.map(t=>t.date.slice(0,7)))].sort().slice(-12);
   const payments=all.filter(t=>t.amount>0&&(t.type==='card_payment'||t.reconciled||/payment thank|payment received|autopay/i.test(t.desc||'')));
   const bank=[];
   for(const p of payments){const matches=rows.filter(t=>t.accountType==='bank'&&t.amount<0&&((p.reconcileId&&p.reconcileId===t.reconcileId)|| (Math.abs(t.amount+p.amount)<.02&&yb48Days(t.date,p.date)<=3&&yb48InternalHint(t))));if(matches.length===1){bank.push(matches[0]);linked.add(matches[0].id);}}
   const dates=[...new Map(bank.map(t=>[t.id,t])).values()]; // repayment timing is independent of spending behaviour // settlement timing must be observed on a current account
-  const total=all.filter(t=>months.includes(t.date.slice(0,7))&&regular(t)&&!t.reconciled&&t.type!=='card_payment'&&!overrides.has('out:'+cat(t))).reduce((s,t)=>s-Number(t.amount),0)/Math.max(1,months.length);
-  if(total>0){if(new Set(dates.map(t=>t.date.slice(0,7))).size>=2&&!overrides.has('out:card repayment'))schedule(dates,account+' · estimated card repayment',total,'out','Card repayment');else if(!overrides.has('out:card repayment'))warnings.push('Insufficient recurring matched current-account payment history for '+account+'; add a planned repayment or import matching bank statements.');}
+  const eligible=all.filter(t=>months.includes(t.date.slice(0,7))&&regular(t)&&!t.reconciled&&t.type!=='card_payment'&&!overrides.has('out:'+cat(t)));
+  const total=eligible.reduce((s,t)=>s-Number(t.amount),0)/Math.max(1,months.length), adjusted=Math.max(0,eligible.reduce((s,t)=>s-Number(t.amount)*factor(t),0)/Math.max(1,months.length));
+  if(total>0){if(new Set(dates.map(t=>t.date.slice(0,7))).size>=2&&!overrides.has('out:card repayment'))schedule(dates,account+' · estimated card repayment',total,'out','Card repayment',adjusted);else if(!overrides.has('out:card repayment'))warnings.push('Insufficient recurring matched current-account payment history for '+account+'; add a planned repayment or import matching bank statements.');}
  }
  for(const t of rows){if(t.accountType!=='bank'||!regular(t)||linked.has(t.id)||t.reconciled||cat(t)==='transfers'||yb48InternalHint(t))continue;const type=t.amount>0?'in':'out';if(type==='in'&&!yb412IsIncome(t))continue;if(overrides.has(type+':'+cat(t)))continue;add(JSON.stringify([t.account,type,cat(t),String(t.merchant||t.desc||'').trim().toLowerCase()]),t);}
  for(const items of groups.values()){
@@ -1386,16 +1387,16 @@ function ybSettlementModel(rows, overrides=new Set()) {
   const recent=months.slice(-12).map(m=>by.get(m)[0]),last=recent.at(-1),days=recent.map(t=>+t.date.slice(8)),amounts=recent.map(t=>Math.abs(t.amount)),avg=amounts.reduce((a,b)=>a+b,0)/amounts.length;
   if(avg<yb48.minRecurring||Math.max(...days)-Math.min(...days)>yb48.dayTolerance*2||Math.max(...amounts)-Math.min(...amounts)>Math.max(avg*.3,10))continue;
   if(months.some((m,i)=>i&&((+m.slice(0,4)-+months[i-1].slice(0,4))*12+ +m.slice(5)- +months[i-1].slice(5))!==1))continue;
-  schedule(recent,last.merchant||last.desc,avg,last.amount>0?'in':'out',last.category);
+  schedule(recent,last.merchant||last.desc,avg,last.amount>0?'in':'out',last.category,avg*factor(last));
  }
  return {schedules,warnings};
 }
-function ybSettlementEvents(start,end){
+function ybSettlementEvents(start,end,factor=()=>1){
  const plans=ybPlanBetween(start,end).map(f=>({...f,source:'manual'}));
  if(S.mode!=='detailed')return {discrete:plans,baseline:[],warnings:[]};
  const overrides=new Set((S.monthly||[]).filter(f=>f.category&&f.integration==='override'&&f.frequency!=='once').map(f=>f.type+':'+yb413Category(f)));
- const model=ybSettlementModel(S.tx,overrides),events=[];
- for(const c of model.schedules){for(let m=new Date(start.getFullYear(),start.getMonth(),1,12);m<=end;m=new Date(m.getFullYear(),m.getMonth()+1,1,12)){const d=new Date(m.getFullYear(),m.getMonth(),Math.min(c.anchorDay,new Date(m.getFullYear(),m.getMonth()+1,0).getDate()),12);if(d>=start&&d<=end&&isoLocal(d)>c.last)events.push({...c,when:d,inferred:true,source:'inferred'});}}
+ const model=ybSettlementModel(S.tx,overrides,factor),events=[];
+ for(const c of model.schedules){let first=true;for(let m=new Date(start.getFullYear(),start.getMonth(),1,12);m<=end;m=new Date(m.getFullYear(),m.getMonth()+1,1,12)){const d=new Date(m.getFullYear(),m.getMonth(),Math.min(c.anchorDay,new Date(m.getFullYear(),m.getMonth()+1,0).getDate()),12);if(d>=start&&d<=end&&isoLocal(d)>c.last){const amount=c.category==='Card repayment'&&first?c.amount:c.adjusted;events.push({...c,amount,when:d,inferred:true,source:'inferred'});first=false;}}}
  return {discrete:[...plans,...events].sort((a,b)=>a.when-b.when),baseline:[],warnings:model.warnings};
 }
 yb413ProjectedEvents=ybSettlementEvents;
@@ -1426,8 +1427,8 @@ function ybFlowStatus(f){return f.source==='manual'?'Planned amount':f.category=
 function ybFlowDelta(f){return f.delta??(f.type==='in'?+f.amount:-f.amount);}
 forecastSeries=function(days=S.forecastHorizon,withScenarios=true){
  const start=ybToday(),end=new Date(start);end.setDate(end.getDate()+Number(days));
- const events=ybSettlementEvents(start,end).discrete;
- if(withScenarios){events.push(...scenarioBetween(start,end).map(f=>({...f,scenario:true})));if(S.mode==='detailed')events.push(...yb49SavingsEvents(start,end).map(f=>({...f,name:'Suggested savings',scenario:true})));}
+ const events=ybSettlementEvents(start,end,withScenarios&&S.mode==='detailed'?yb54Factor():undefined).discrete;
+ if(withScenarios){events.push(...scenarioBetween(start,end).map(f=>({...f,scenario:true})));}
  const by=new Map();for(const f of events){const k=isoLocal(f.when);if(!by.has(k))by.set(k,[]);by.get(k).push(f);}
  let balance=effectiveCashBalance(),low={balance,date:start},points=[];
  for(let i=0;i<=days;i++){const date=new Date(start);date.setDate(date.getDate()+i);const flows=by.get(isoLocal(date))||[],delta=flows.reduce((s,f)=>s+ybFlowDelta(f),0);balance+=delta;points.push({date,balance,flows,delta});if(balance<low.balance)low={balance,date};}
@@ -1440,7 +1441,7 @@ renderForecastChart=function(){
  for(let j=0;j<=4;j++){const i=Math.round((base.points.length-1)*j/4);grid+=`<text class="axis-label" x="${X(i)}" y="${H-B+16}" text-anchor="middle">${base.points[i].date.toLocaleDateString('en-SG',{day:'numeric',month:'short'})}</text>`;}
  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" tabindex="0" aria-label="Projected balance. Use left and right arrow keys to inspect daily flows.">${grid}<path class="forecast-line" d="${path(base.points)}"/>${overlay?`<path class="scenario-line" d="${path(sc.points)}"/>`:''}<line class="buffer-line" x1="${L}" x2="${W-R}" y1="${Y(buf)}" y2="${Y(buf)}"/><g id="ybForecastCursor" visibility="hidden"><line stroke="#8491a4" stroke-dasharray="4 4" y1="${T}" y2="${H-B}"/><circle r="5" fill="#5365d8"/><circle r="5" fill="#8b5cf6"/></g></svg><div class="yb-forecast-detail" aria-live="polite">Hover over the chart or use arrow keys to inspect daily cash flows.</div>`;
  const svg=el.querySelector('svg'),cursor=el.querySelector('#ybForecastCursor'),detail=el.querySelector('.yb-forecast-detail');let index=0;
- function show(i){index=Math.max(0,Math.min(base.points.length-1,i));const p=base.points[index],q=sc.points[index],x=X(index),[line,a,b]=cursor.children;cursor.setAttribute('visibility','visible');line.setAttribute('x1',x);line.setAttribute('x2',x);for(const [dot,pt] of [[a,p],[b,q]]){dot.setAttribute('cx',x);dot.setAttribute('cy',Y(pt.balance));}b.setAttribute('visibility',overlay?'visible':'hidden');const list=pt=>pt.flows.length?pt.flows.map(f=>`<div>${yb49Escape(f.name||'Scenario')} · ${ybFlowStatus(f)} <b>${money(ybFlowDelta(f))}</b></div>`).join(''):'<div>No scheduled flows</div>';detail.innerHTML=`<b>${p.date.toLocaleDateString('en-SG',{day:'numeric',month:'short',year:'numeric'})}</b><div>Base balance: <b>${money(p.balance)}</b> · Daily net: ${money(p.delta)}</div>${list(p)}${overlay?`<hr><div>Scenario balance: <b>${money(q.balance)}</b> · Daily net: ${money(q.delta)}</div>${list(q)}`:''}`;}
+ function show(i){index=Math.max(0,Math.min(base.points.length-1,i));const p=base.points[index],q=sc.points[index],x=X(index),[line,a,b]=cursor.children;cursor.setAttribute('visibility','visible');line.setAttribute('x1',x);line.setAttribute('x2',x);for(const [dot,pt] of [[a,p],[b,q]]){dot.setAttribute('cx',x);dot.setAttribute('cy',Y(pt.balance));}b.setAttribute('visibility',overlay?'visible':'hidden');const list=pt=>pt.flows.length?pt.flows.map(f=>`<div>${yb49Escape(f.name||'Scenario')} · ${ybFlowStatus(f)} <b>${money(ybFlowDelta(f))}</b></div>`).join(''):'<div>No scheduled flows</div>';detail.innerHTML=`<b>${p.date.toLocaleDateString('en-SG',{day:'numeric',month:'short',year:'numeric'})}</b><div>Base balance: <b>${money(p.balance)}</b> · Daily net: ${money(p.delta)}</div>${list(p)}${overlay?`<hr><div>Scenario balance: <b>${money(q.balance)}</b> · Daily net: ${money(q.delta)} · Difference: ${money(q.balance-p.balance)}</div>${list(q)}`:''}`;}
  svg.addEventListener('pointermove',e=>{const pt=svg.createSVGPoint();pt.x=e.clientX;pt.y=e.clientY;const local=pt.matrixTransform(svg.getScreenCTM().inverse());show(Math.round((local.x-L)/(W-L-R)*(base.points.length-1)));});svg.addEventListener('keydown',e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();show(index+(e.key==='ArrowRight'?1:-1));}});svg.addEventListener('focus',()=>show(index));
  $('#forecastStatus').textContent=`${S.forecastHorizon} days · buffer ${money(buf)}${overlay?' · scenario overlay shown':''}`;
 };
@@ -1483,3 +1484,85 @@ if(typeof ResizeObserver!=='undefined'){
  const observer=new ResizeObserver(entries=>{let changed=false;for(const entry of entries){const el=entry.target,w=el.clientWidth,h=el.clientHeight;if(!w||!h)continue;const key=w+'x'+h;if(chartSizes.get(el)!==key){chartSizes.set(el,key);changed=true;}}if(changed)renderChart();});
  for(const id of ['chart','netChart'])observer.observe(document.getElementById(id));
 }else{window.addEventListener('resize',()=>renderChart());}
+
+// v5.3: presentation-only insight layer; use the existing observed-month denominator.
+function yb53Merchant(t){return merchantName(t.desc||t.merchant||'Unknown')||'Unknown';}
+function yb53Change(avg,old){
+ if(old===null)return '<span class="muted">Insufficient baseline</span>';
+ const delta=avg-old,cls=delta>0?'yb5-negative':delta<0?'yb5-positive':'muted',sign=delta>0?'+':'',arrow=delta>0?'↑ ':delta<0?'↓ ':'';
+ return `<span class="${cls}">${arrow}${old===0&&avg>0?'New spending':old===0?'0%':sign+(delta/old*100).toFixed(0)+'%'} <small>(${sign}${money(delta)}/mo)</small></span>`;
+}
+const yb53OldInsights=renderInsights;
+renderInsights=function(){
+ yb53OldInsights();
+ const h=yb411History(+($('#insightsWindow').value||6)),n=h.months,rows=S.mode==='detailed'?insightTransactions(n):[],total=rows.reduce((s,t)=>s+yb411Spend(t),0),cats=new Map(),merchants=new Map(),prevCats=new Map(),prevMerchants=new Map();
+ const priorKeys=h.keys.filter(m=>m<h.start).slice(-h.count),comparable=h.count>0&&priorKeys.length===h.count;
+ function add(map,key,v){map.set(key,(map.get(key)||0)+v);}
+ function merchantKey(t){return yb53Merchant(t).trim().toLocaleLowerCase();}
+ for(const t of rows){const v=yb411Spend(t),key=merchantKey(t),item=merchants.get(key)||{name:yb53Merchant(t),sum:0,count:0};item.sum+=v;item.count++;merchants.set(key,item);add(cats,t.category||'Other',v);}
+ if(comparable)for(const t of yb411ValidRows()){if(!priorKeys.includes(t.date.slice(0,7))||yb411Spend(t)<=0)continue;add(prevCats,t.category||'Other',yb411Spend(t));add(prevMerchants,merchantKey(t),yb411Spend(t));}
+ const sorted=[...cats].sort((a,b)=>b[1]-a[1]),largest=sorted[0],icons=['<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 9h18M15 13h6v4h-6z"/>','<path d="M4 20V10m8 10V4m8 16v-7"/>','<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>','<path d="M11 3a9 9 0 1 0 10 10H11zM14 3v7h7a9 9 0 0 0-7-7z"/>'];
+ const tiles=[['Outflows',money(total),'Selected period'],['Average monthly outflow',money(total/n),`${S.mode==='detailed'?h.count:0} observed months`],['Transactions analysed',String(rows.length),'Spending transactions'],['Largest category',largest?.[0]||'—',largest&&total?`${(largest[1]/total*100).toFixed(1)}% · ${money(largest[1])}`:'No spending data']];
+ $('#insightSummary').innerHTML=tiles.map(([label,value,detail],i)=>`<div><span class="yb51-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[i]}</svg></span><div class="yb51-tile-body"><small>${label}</small><b>${yb49Escape(value)}</b><small class="yb53-detail">${yb49Escape(detail)}</small></div></div>`).join('');
+ $('#yb53Coverage').textContent=rows.length?`Analysis: ${h.start} to ${h.end} · ${h.count} observed months. Missing months are not counted as zero.`:'No spending transactions in the selected period.';
+ $('#yb53Comparison').textContent=comparable?`Compared with ${priorKeys[0]} to ${priorKeys.at(-1)} (${h.count} observed months). Partial statements may affect comparisons.`:'Insufficient prior history for an equal observed-month comparison.';
+ $('#insightTrends').innerHTML=sorted.length?`<div class="yb53-table"><table><thead><tr><th>Category</th><th>Monthly average</th><th>Change vs prior period</th></tr></thead><tbody>${sorted.map(([name,v])=>`<tr><td>${yb49Escape(name)}<div class="yb53-share"><i style="width:${v/total*100}%"></i></div></td><td>${money(v/n)}</td><td>${yb53Change(v/n,comparable?(prevCats.get(name)||0)/n:null)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Import transactions to see category trends.</p>';
+ $('#merchantInsights').innerHTML=merchants.size?`<div class="yb53-table"><table><thead><tr><th>Merchant</th><th>Transactions</th><th>Monthly average</th><th>Change vs prior period</th></tr></thead><tbody>${[...merchants].sort((a,b)=>b[1].sum-a[1].sum).slice(0,15).map(([key,v])=>`<tr><td>${yb49Escape(v.name)}</td><td>${v.count}</td><td>${money(v.sum/n)}</td><td>${yb53Change(v.sum/n,comparable?(prevMerchants.get(key)||0)/n:null)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">No merchant spending yet.</p>';
+ const best=S.mode==='detailed'?yb49Suggestions().filter(x=>x.source==='Saving opportunity'&&!/\b(taxes?|income|housing)\b/i.test(x.category||x.name))[0]:null;
+ $('#yb53SavingsHeadline').innerHTML=best?`<div class="yb53-saving-highlight"><div><small>Largest individual estimated saving scenario</small><b>${money(best.saving)}<small> / month</small></b></div><div><small>If sustained for 12 months</small><b>${money(best.saving*12)}</b></div><button type="button" data-activate-saving="${encodeURIComponent(best.id)}">Test in forecast</button></div><p class="muted">Illustrative, not guaranteed; opportunities may overlap.</p>`:'';
+};
+$('#insightsWindow').onchange=()=>renderInsights();
+// Refresh merchant display independently of manual category overrides when rules change.
+const yb53RunRules=runRules;runRules=function(showSummary=true){for(const t of S.tx){if(!t.reconciled)t.merchant=yb53Merchant(t);}return yb53RunRules(showSummary);};
+if($('#applyRules'))$('#applyRules').onclick=()=>runRules(true);
+document.body.addEventListener('click',e=>{if(e.target.dataset.delmerchant!==undefined){for(const t of S.tx){if(!t.reconciled)t.merchant=yb53Merchant(t);}save();render();}});
+// Keep the existing 90-day risk horizon but use the shared dated forecast engine.
+renderCashRisk=function(){const f=forecastSeries(90,false),buf=+S.minBuffer||0,low=f.low,el=$('#cashWarning');if(!el||!low)return;el.innerHTML=low.balance<buf?`<div class="yb53-risk-warning"><b>Cash buffer warning:</b> projected balance falls to ${money(low.balance)} on ${low.date.toLocaleDateString()}, below your ${money(buf)} limit (90-day outlook).</div>`:`<div class="muted">Lowest projected balance over 90 days: <b>${money(low.balance)}</b> (${low.date.toLocaleDateString()}).</div>`;};
+render();renderCashRisk();
+
+// v5.4: scenario adjustments operate on projected obligations, never synthetic income.
+function yb54Factor(presets=yb49ActiveSuggestions(),rules=S.multipliers||[]){
+ const norm=x=>String(x||'').trim().toLowerCase();
+ return t=>{const c=norm(t.category||'Other'),m=norm(t.merchant||t.desc),raw=norm(t.desc);const matches=r=>r.scope==='merchant'?(norm(r.target)===m||norm(r.target)===raw):norm(r.target)===c;
+ const custom=rules.find(r=>r.scope==='merchant'&&matches(r))||rules.find(r=>r.scope==='category'&&matches(r));
+ if(custom)return Math.max(0,Number(custom.value)||0);
+ if(t.amount>=0)return 1;
+ const applicable=presets.filter(x=>x.category?norm(x.category)===c:norm(x.id.slice(10))===m||norm(x.id.slice(10))===raw);
+ return applicable.length?1-Math.max(...applicable.map(x=>x.rate)):1;};
+}
+function yb54Model(factor){const overrides=new Set((S.monthly||[]).filter(f=>f.category&&f.integration==='override'&&f.frequency!=='once').map(f=>f.type+':'+yb413Category(f)));return ybSettlementModel(S.tx,overrides,factor);}
+function yb54Monthly(factor){const schedules=S.mode==='detailed'?yb54Model(factor).schedules:[];return schedules.filter(x=>x.type==='out').reduce((a,x)=>a+x.amount-x.adjusted,0);}
+function yb54Impact(factor){if(S.mode!=='detailed')return 0;const start=ybToday(),end=new Date(start);end.setDate(end.getDate()+S.forecastHorizon);const net=f=>ybSettlementEvents(start,end,f).discrete.reduce((a,x)=>a+ybFlowDelta(x),0);return net(factor)-net(()=>1);}
+function yb54Tiles(){const b=forecastSeries(S.forecastHorizon,false),s=forecastSeries(S.forecastHorizon,true),delta=s.endBalance-b.endBalance,buf=+S.minBuffer||0;const icons=['M3 5h18v14H3z M15 12h6','M3 18l7-7 4 4 7-10','M3 12h18 M12 3v18','M12 3l9 4v5c0 5-9 9-9 9s-9-4-9-9V7z'];const tiles=[['Baseline ending balance',b.endBalance,'Before scenarios'],['Scenario ending balance',s.endBalance,'With active adjustments'],['Scenario impact',delta,'Difference vs baseline'],['Lowest projected balance',s.low.balance,s.low.date.toLocaleDateString()]];$('#yb54Tiles').innerHTML=tiles.map(([label,v,d],i)=>`<div><span class="yb51-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="${icons[i]}"/></svg></span><div class="yb51-tile-body"><small>${label}</small><b class="${i===2&&v>0?'yb5-positive':v<0?'yb5-negative':''}">${i===2&&v>0?'+':''}${money(v)}</b><small>${d}</small></div></div>`).join('');$('#yb54Risk').textContent=s.low.balance<buf?`Cash buffer warning: lowest balance ${money(s.low.balance)} is below ${money(buf)}.`:'No projected cash-buffer breach over the selected horizon.';$('#yb54Risk').className=s.low.balance<buf?'projection-caveat':'muted';$('#yb54Flows').innerHTML='<table><thead><tr><th>Date</th><th>Flow</th><th>Type</th><th>Amount</th></tr></thead><tbody>'+s.points.flatMap(p=>p.flows.map(f=>`<tr><td>${p.date.toLocaleDateString()}</td><td>${yb49Escape(f.name||'Scenario')}</td><td>${ybFlowStatus(f)}</td><td>${money(ybFlowDelta(f))}</td></tr>`)).join('')+'</tbody></table>';}
+const yb54OldChart=renderForecastChart;renderForecastChart=function(){yb54OldChart();yb54Tiles();};
+yb49RenderPreset=function(){const el=$('#presetScenarioList'),options=S.mode==='detailed'?yb49Suggestions():[],monthly=yb54Monthly(yb54Factor()),b=forecastSeries(S.forecastHorizon,false),s=forecastSeries(S.forecastHorizon,true);$('#presetScenarioSummary').innerHTML=`<div class="yb54-summary"><div><small>Net recurring savings / month</small><b>${money(monthly)}</b></div><div><small>Annualised savings</small><b>${money(monthly*12)}</b></div><div><small>Combined cash impact (incl. custom events)</small><b>${money(s.endBalance-b.endBalance)}</b></div></div>`;el.innerHTML=options.map(x=>{const f=yb54Factor([x],[]),m=yb54Monthly(f);return `<div class="row yb49-preset"><span><b>${yb49Escape(x.name)}</b><div class="muted">Observed ${money(x.monthly)}/mo · target ${money(x.monthly*(1-x.rate))}/mo</div><div>Projected recurring saving ${money(m)}/mo · ${money(m*12)}/yr · horizon impact ${money(yb54Impact(f))}</div></span><label><input type="checkbox" data-savingpreset="${encodeURIComponent(x.id)}" ${S.savingPresets[x.id]?'checked':''}> Include in forecast</label></div>`}).join('')||'<p class="muted">No available imported spending suggestions.</p>';};
+renderMultipliers=function(){multiplierOptions();$('#multiplierRules').innerHTML=(S.multipliers||[]).map((r,i)=>{const f=yb54Factor([],[r]),m=yb54Monthly(f);return `<div class="row"><span>${yb49Escape(r.scope)}: <b>${yb49Escape(r.target)}</b> × ${r.value.toFixed(2)}<div class="muted">Recurring savings ${money(m)}/mo · horizon impact ${money(yb54Impact(f))}</div></span><button data-delmult="${i}">Reset</button></div>`}).join('')||'<p class="muted">No multipliers set.</p>';$('#multiplierImpact').textContent='Merchant custom rules override category custom rules; custom rules override suggestions. Among overlapping suggestions the largest reduction applies. Planned amounts are unchanged. The first expected card repayment is protected because billing-cycle liabilities cannot be reliably identified.';};
+const yb54Add=$('#addMultiplier').onclick;$('#addMultiplier').onclick=function(){yb54Add();renderForecastPage();};document.body.addEventListener('click',e=>{if(e.target.dataset.delmult!==undefined)renderForecastPage();});$('#yb54Reset').onclick=()=>{S.multipliers=[];S.savingPresets={};S.scenarios=[];save();render();};
+render();
+
+// v5.5 — non-seasonal spending analysis and optional local budget goal.
+function yb55Analysis(){
+ if(S.mode!=='detailed')return {months:[],rows:[],categories:[],merchants:[]};
+ const all=yb411ValidRows(),keys=yb411MonthKeys(),months=keys.slice(0,-1).slice(-Math.min(12,+$('#insightsWindow').value||6));
+ // Boundary months may be partial; omit both ends, and require matching account presence.
+ if(months[0]===keys[0])months.shift();
+ const accounts=m=>[...new Set(all.filter(t=>t.date.startsWith(m)).map(t=>t.accountType+':'+t.account))].sort().join('|');
+ const latest=months.at(-1),matched=months.filter(m=>accounts(m)===accounts(latest));
+ const rows=all.filter(t=>matched.includes(t.date.slice(0,7))&&yb411Spend(t)>0&&t.behaviour!=='oneoff');
+ const build=key=>[...new Set(rows.map(key))].map(name=>{const series=matched.map(m=>rows.filter(t=>key(t)===name&&t.date.startsWith(m))), sums=series.map(a=>a.reduce((s,t)=>s+yb411Spend(t),0)), last=sums.at(-1)||0, prior=sums.slice(0,-1),n=prior.length,avg=n?prior.reduce((a,b)=>a+b,0)/n:0,delta=last-avg,pct=avg?delta/avg:null;
+ const median=a=>{const s=[...a].sort((a,b)=>a-b);return s.length?(s[Math.floor((s.length-1)/2)]+s[Math.ceil((s.length-1)/2)])/2:0;};
+ const med=median(prior),mad=median(prior.map(v=>Math.abs(v-med))),material=Math.max(10,avg*.2,rows.reduce((s,t)=>s+yb411Spend(t),0)/Math.max(1,matched.length)*.01),valid=n>=2,alert=valid&&Math.abs(delta)>=material&&(n<5||Math.abs(last-med)>=2.5*1.4826*mad),oldCount=n?series.slice(0,-1).flat().length/n:0,newCount=series.at(-1)?.length||0,oldSize=oldCount?avg/oldCount:0,newSize=newCount?last/newCount:0,behaviour=alert&&oldCount*n>=5&&newCount>=3;
+ return {name,sums,last,avg,delta,pct,valid,alert,oldCount,newCount,oldSize,newSize,behaviour,frequency:(newCount-oldCount)*(oldSize+newSize)/2,size:(newSize-oldSize)*(oldCount+newCount)/2};});
+ return {months:matched,rows,categories:build(t=>t.category||'Other'),merchants:build(t=>yb53Merchant(t).trim().toLowerCase())};
+}
+function yb55GoalNumbers(){const plans=S.monthly||[],sum=type=>plans.filter(f=>f.type===type&&f.frequency!=='once').reduce((s,f)=>s+yb413ManualRate(f),0);if(S.mode!=='detailed')return {income:sum('in'),out:sum('out'),ready:plans.length>0};const h=yb411History(12),v=yb411Numbers(yb411ValidRows().filter(t=>h.selected.includes(t.date.slice(0,7))));return {income:yb414IncomePlan().monthly,out:Math.max(0,v.regular/h.months+yb414OutPlan()),ready:h.count>0||plans.length>0};}
+function yb55Goal(){const el=$('#yb55GoalResult'),g=S.budgetGoal,v=yb55GoalNumbers();if(!g){el.innerHTML='<p class="muted">Set an optional monthly goal to connect your spending with your financial priorities.</p>';return;}if(!v.ready||(g.type==='rate'&&v.income<=0)){el.textContent='Insufficient data or positive income to assess this goal.';return;}const saving=S.mode==='detailed'?yb54Monthly(yb54Factor()):0,metric=o=>g.type==='expense'?o:g.type==='rate'?(v.income-o)/v.income*100:v.income-o,cur=metric(v.out),next=metric(v.out-saving),gap=x=>Math.max(0,g.type==='expense'?x-g.target:g.target-x),fmt=x=>g.type==='rate'?x.toFixed(1)+'%':money(x),progress=Math.max(0,Math.min(100,100*(g.type==='expense'?g.target/Math.max(v.out,.01):cur/g.target)));el.innerHTML=`<div class="yb55-goalmetrics">${[['Sustainable monthly outcome',fmt(cur)],['Target',fmt(g.target)],['Remaining gap',g.type==='rate'?gap(cur).toFixed(1)+' pp':money(gap(cur))],['With active spending scenarios',fmt(next)]].map(([a,b])=>`<div><small>${a}</small><b>${b}</b></div>`).join('')}</div><progress max="100" value="${progress}"></progress><p class="${gap(cur)?'projection-caveat':'yb5-positive'}">${gap(cur)?'Estimated monthly spending reduction needed: '+money(g.type==='rate'?gap(cur)*v.income/100:gap(cur)):'On track against the sustainable estimate.'} ${gap(next)===0&&gap(cur)>0?'Active scenarios could close the gap.':''}</p><p class="muted">Regular income and expenditure, including manual adjustments; excludes one-offs. Scenario outcome uses eligible recurring expenditure reductions, not cash settlement timing.</p><button type="button" id="yb55Explore">Explore saving opportunities</button>`;$('#yb55Explore').onclick=()=>$('#savingIdeas').scrollIntoView({behavior:'smooth'});}
+const yb55OldSuggestions=yb49Suggestions;
+yb49Suggestions=function(){const old=yb55OldSuggestions();if(S.mode!=='detailed')return [];const a=yb55Analysis(),extra=[];for(const c of a.categories){if(!c.behaviour||c.delta<=0||/tax|income|housing|rent|mortgage|insurance|health|medical|utilities|education|debt|transfer/i.test(c.name)||!/dining|food|shopping|entertainment|transport|travel|subscription|leisure/i.test(c.name))continue;const target=Math.min(c.oldCount,c.newCount)*Math.min(c.oldSize,c.newSize),rate=Math.max(0,Math.min(1,1-target/c.last));const x={id:'behaviour:'+c.name,category:c.name,name:'Review '+c.name+' purchase frequency / size',source:'Saving opportunity',monthly:c.last,rate};x.saving=yb54Monthly(yb54Factor([x],[]));if(x.saving>0)extra.push(x);}return [...old,...extra].filter(x=>!/^(taxes?|income|housing)$/i.test(x.category||'')).sort((a,b)=>b.saving-a.saving).slice(0,16);};
+const yb55OldInsights=renderInsights;
+renderInsights=function(){yb55OldInsights();const a=yb55Analysis(),rank=a.categories.filter(c=>c.alert&&c.delta>0).sort((a,b)=>b.delta-a.delta),top=rank[0],tiles=$$('#insightSummary .yb51-tile-body');if(tiles[2]){tiles[2].innerHTML=`<small>Largest material spending increase</small><b>${yb49Escape(top?.name||'—')}</b><small>${top?'+'+money(top.delta)+'/mo '+(top.pct===null?'(new spending)':'(+'+(top.pct*100).toFixed(0)+'%)'):a.months.length<3?'Insufficient comparable history':'No material increase detected'}</small>`;}$('#yb53Coverage').textContent+=' · '+(S.mode==='detailed'?insightTransactions(yb411History(+$('#insightsWindow').value).months).length:0)+' transactions analysed.';
+ const order=$('#yb55Sort').value,sorted=[...a.categories].sort((x,y)=>order==='increase'?y.delta-x.delta:order==='percent'?(y.pct??-Infinity)-(x.pct??-Infinity):order==='reduction'?x.delta-y.delta:y.last-x.last);const spark=c=>`<svg width="90" height="28" viewBox="0 0 90 28" aria-label="Monthly spending trend"><polyline fill="none" stroke="#5261d6" stroke-width="2" points="${c.sums.map((v,i)=>`${4+i*82/Math.max(1,c.sums.length-1)},${25-v/Math.max(1,...c.sums)*22}`).join(' ')}"/></svg>`;
+ $('#yb55Trends').innerHTML=sorted.length?`<p class="muted">${a.months.join(' · ')}. Latest interior observed month versus earlier comparable months; regular gross spending only.</p><div class="yb53-table"><table><thead><tr><th>Category</th><th>Trend</th><th>Latest</th><th>Prior average</th><th>Change / status</th></tr></thead><tbody>${sorted.map(c=>`<tr><td>${yb49Escape(c.name)}</td><td>${spark(c)}</td><td>${money(c.last)}</td><td>${c.valid?money(c.avg):'—'}</td><td>${c.valid?yb53Change(c.last,c.avg):'Insufficient history'}<small class="${c.alert&&c.delta>0?'projection-caveat':c.alert?'yb5-positive':'muted'}">${!c.valid?'':c.alert?(c.delta>0?'Above usual':'Lower spending'):'No material alert'}</small></td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Import comparable statement history to assess trends.</p>';
+ const drivers=[...a.categories.map(c=>({...c,scope:'Category'})),...a.merchants.map(c=>({...c,scope:'Merchant'}))].filter(c=>c.behaviour).sort((x,y)=>Math.abs(y.delta)-Math.abs(x.delta)).slice(0,8);$('#yb55Drivers').innerHTML=drivers.map(c=>`<div class="suggestion"><b>${yb49Escape(c.name)} · ${c.scope} · ${money(c.delta)}/mo</b><p>Purchases/month ${c.oldCount.toFixed(1)} → ${c.newCount}; average purchase ${money(c.oldSize)} → ${money(c.newSize)}.</p><p class="muted">Frequency effect ${money(c.frequency)} · transaction size effect ${money(c.size)}. ${c.delta<0?'Observed reduction, not additional forecast savings.':'Review whether the change is intentional.'}</p></div>`).join('')||'<p class="muted">No material changes with sufficient transaction counts.</p>';
+ $('#yb55BehaviourSavings').innerHTML=yb49Suggestions().filter(x=>x.id.startsWith('behaviour:')).map(x=>`<div class="suggestion"><b>${yb49Escape(x.name)}</b><p>Observed monthly spending ${money(x.monthly)} · estimated eligible forecast savings ${money(x.saving)}/mo (${money(x.saving*12)}/yr).</p><button data-activate-saving="${encodeURIComponent(x.id)}">Test in forecast</button></div>`).join('');yb55Goal();};
+$('#yb55Sort').onchange=renderInsights;$('#yb55GoalForm').onsubmit=e=>{e.preventDefault();const type=$('#yb55GoalType').value,target=Number($('#yb55Target').value);if(!Number.isFinite(target)||target<=0||(type==='rate'&&target>100)){ $('#yb55Target').setCustomValidity('Enter a positive target; savings rate must not exceed 100%.');$('#yb55Target').reportValidity();return;}S.budgetGoal={type,target};save();yb55Goal();};$('#yb55Target').oninput=()=>$('#yb55Target').setCustomValidity('');$('#yb55GoalType').onchange=()=>$('#yb55Target').setCustomValidity('');$('#yb55Remove').onclick=()=>{delete S.budgetGoal;save();$('#yb55Target').value='';yb55Goal();};if(S.budgetGoal){$('#yb55GoalType').value=S.budgetGoal.type;$('#yb55Target').value=S.budgetGoal.target;}render();

@@ -148,3 +148,13 @@ Basic Edition's Monthly Overview is calculated only from scheduled Cash-flow pla
 - Size both Dashboard SVG charts to their actual containers and redraw on resize, keeping axis typography consistent and undistorted.
 - Use the existing Dashboard surplus green (#087a55) and deficit red (#b42318) for net-flow bars.
 - No changes to financial calculations or storage.
+
+## v5.3 — Spending insights redesign
+- Move the 90-day cash-buffer message into Cash-flow outlook and use the shared dated forecast.
+- Dashboard-style headline tiles, responsive spending panels, category share indicators and prominent individual savings scenario.
+- Top merchants uses existing merchant normalization rules and case-insensitive aggregation; merchant and category changes compare equal counts of observed months. Incomplete statements can still distort comparisons; insufficient history is explicitly identified.
+- Existing saving suggestions, deficit and recurring widgets retained. The highlighted annual saving is an individual scenario, not a sum of overlapping opportunities.
+- No storage reset. Browser navigation was blocked in the test environment; isolated renderer tests and syntax checks passed.
+
+## v5.5
+Optional local budget goal, interior-month spending trends, materiality alerts, symmetric frequency/size attribution and behavioural saving presets. Comparison excludes boundary months and requires matching account presence; statement completeness cannot be guaranteed. Alerts require two prior months and a deviation of at least 10 currency units, 20% of category average and 1% of total monthly spending; five prior months add a MAD screen. Behaviour requires five prior purchases and three recent purchases. Gross purchase analysis does not net refunds. Existing scenario engine calculates eligible savings. No seasonality. Upgrade guards preserve existing stored data.
